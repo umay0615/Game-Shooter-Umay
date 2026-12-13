@@ -1,0 +1,1355 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Time-Travel Recount Shooter</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: manipulation;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: radial-gradient(circle at top, #16213e 0%, #080c1e 70%);
+      color: #f8fafc;
+      font-family: "Segoe UI", Arial, Helvetica, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 12px;
+      overflow-x: hidden;
+    }
+
+    .game-wrapper {
+      width: 100%;
+      max-width: 900px;
+      position: relative;
+      border-radius: 14px;
+      overflow: hidden;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+      border: 2px solid rgba(34, 211, 238, 0.35);
+      background: #080c1e;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: auto;
+      aspect-ratio: 900 / 600;
+      cursor: pointer;
+    }
+
+    #pilotInput {
+      position: absolute;
+      left: 25.55%;   /* 230 / 900 */
+      top: 54.33%;    /* 326 / 600 */
+      width: 48.88%;  /* 440 / 900 */
+      height: 7.66%;  /* 46 / 600 */
+      background: rgba(30, 41, 59, 0.95);
+      border: 2px solid #22d3ee;
+      border-radius: 10px;
+      color: #f8fafc;
+      font-size: clamp(14px, 2.2vw, 20px);
+      font-weight: 700;
+      padding: 0 14px;
+      outline: none;
+      display: none;
+    }
+
+    #pilotInput::placeholder {
+      color: #94a3b8;
+      font-weight: 400;
+    }
+
+    .footer-note {
+      margin-top: 10px;
+      font-size: 13px;
+      color: #94a3b8;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <div class="game-wrapper">
+    <canvas id="gameCanvas" width="900" height="600"></canvas>
+    <input
+      id="pilotInput"
+      type="text"
+      maxlength="22"
+      placeholder="Ketik namamu di sini..."
+      autocomplete="off"
+    />
+  </div>
+  <div class="footer-note">
+    Kontrol: <b>A/D</b> atau <b>Panah Kiri/Kanan</b> gerak &bull; <b>Spasi</b> atau klik <b>TEMBAK!</b> &bull; Geser jari/mouse di arena untuk mengarahkan pesawat
+  </div>
+
+  <script>
+    const canvas = document.getElementById("gameCanvas");
+    const ctx = canvas.getContext("2d");
+    const pilotInput = document.getElementById("pilotInput");
+
+    const SCREEN_WIDTH = 900;
+    const SCREEN_HEIGHT = 600;
+
+    // =========================================================================
+    // 1. PALET WARNA & ASET OPSIONAL (GAMBAR & AUDIO)
+    // =========================================================================
+    const COLORS = {
+      bgTop: "#080c1e",
+      bgBottom: "#16213e",
+      panelDark: "#0f172a",
+      panelMid: "#1e293b",
+      white: "#f8fafc",
+      lightGray: "#cbd5e1",
+      muted: "#94a3b8",
+      gold: "#facc15",
+      cyan: "#22d3ee",
+      indigo: "#4f46e5",
+      indigoHover: "#6366f1",
+      orange: "#f97316",
+      success: "#10b981",
+      successBg: "#064e3b",
+      danger: "#f43f5e",
+      dangerBg: "#881337",
+      heartActive: "#ef4444",
+      heartLost: "#475569"
+    };
+
+    function loadOptionalImage(src) {
+      const img = new Image();
+      img.loaded = false;
+      img.onload = () => { img.loaded = true; };
+      img.onerror = () => { img.loaded = false; };
+      img.src = src;
+      return img;
+    }
+
+    const bgMenuImg = loadOptionalImage("bg_menu.jpg");
+    const bgStoryImg = loadOptionalImage("bg_cerita.jpg");
+
+    let soundMuted = false;
+    let audioCtx = null;
+
+    function getAudioCtx() {
+      if (soundMuted) return null;
+      if (!audioCtx) {
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (AudioContextClass) audioCtx = new AudioContextClass();
+      }
+      if (audioCtx && audioCtx.state === "suspended") {
+        audioCtx.resume().catch(() => {});
+      }
+      return audioCtx;
+    }
+
+    function playToneSequence(freqs, durationSec = 0.13, type = "triangle", gainPeak = 0.16) {
+      if (soundMuted) return;
+      const ctxAudio = getAudioCtx();
+      if (!ctxAudio) return;
+      const now = ctxAudio.currentTime;
+      freqs.forEach((freq, idx) => {
+        const osc = ctxAudio.createOscillator();
+        const gain = ctxAudio.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, now + idx * (durationSec * 0.85));
+
+        gain.gain.setValueAtTime(0.001, now + idx * (durationSec * 0.85));
+        gain.gain.exponentialRampToValueAtTime(gainPeak, now + idx * (durationSec * 0.85) + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + (idx + 1) * durationSec);
+
+        osc.connect(gain);
+        gain.connect(ctxAudio.destination);
+        osc.start(now + idx * (durationSec * 0.85));
+        osc.stop(now + (idx + 1) * durationSec + 0.02);
+      });
+    }
+
+    function createMp3Sound(src, volume, fallbackFn) {
+      const audio = new Audio(src);
+      audio.volume = volume;
+      audio.preload = "auto";
+      let available = true;
+      audio.addEventListener("error", () => {
+        available = false;
+      });
+
+      return () => {
+        if (soundMuted) return;
+        if (!available) {
+          fallbackFn();
+          return;
+        }
+        const clone = audio.cloneNode();
+        clone.volume = volume;
+        clone.play().catch(() => {
+          fallbackFn();
+        });
+      };
+    }
+
+    const bgmAudio = new Audio("bgm.mp3");
+    bgmAudio.loop = true;
+    bgmAudio.volume = 0.3;
+    let bgmAvailable = true;
+    bgmAudio.addEventListener("error", () => {
+      bgmAvailable = false;
+    });
+
+    function startBgmIfReady() {
+      if (soundMuted || !bgmAvailable) return;
+      if (bgmAudio.paused) {
+        bgmAudio.play().catch(() => {});
+      }
+    }
+
+    function toggleMute() {
+      soundMuted = !soundMuted;
+      if (soundMuted) {
+        bgmAudio.pause();
+      } else {
+        getAudioCtx();
+        startBgmIfReady();
+      }
+    }
+
+    const playCorrectSfx = createMp3Sound(
+      "benar.mp3",
+      1.0,
+      () => playToneSequence([523.25, 659.25, 783.99], 0.12, "triangle", 0.18)
+    );
+    const playWrongSfx = createMp3Sound(
+      "salah.mp3",
+      1.0,
+      () => playToneSequence([220, 155, 110], 0.15, "sawtooth", 0.14)
+    );
+    const playLaserSfx = () => playToneSequence([880], 0.05, "sine", 0.06);
+
+    // =========================================================================
+    // 2. BANK SOAL RECOUNT TEXT
+    // =========================================================================
+    const QUESTION_BANK = [
+      // BABAK 1: ORIENTATION
+      {
+        act: "BABAK 1: ORIENTATION (Tokoh, Waktu & Tempat)",
+        question: "[Simple Past] 'Last summer, Arka ___ to London.'",
+        options: ["travel", "travels", "traveled", "traveling"],
+        correct_index: 2,
+        explanation: "Keterangan lampau 'Last summer' memakai Simple Past Tense (Verb 2: 'traveled')."
+      },
+      {
+        act: "BABAK 1: ORIENTATION (Tokoh, Waktu & Tempat)",
+        question: "[Structure] Bagian pembuka tokoh, waktu & tempat disebut...",
+        options: ["Orientation", "Complication", "Events", "Re-orientation"],
+        correct_index: 0,
+        explanation: "'Orientation' memperkenalkan Who (siapa), When (kapan), dan Where (di mana) di awal cerita."
+      },
+      {
+        act: "BABAK 1: ORIENTATION (Tokoh, Waktu & Tempat)",
+        question: "[Simple Present] 'The compass always ___ north.'",
+        options: ["point", "points", "pointed", "pointing"],
+        correct_index: 1,
+        explanation: "Fakta umum ('always') memakai Simple Present Tense. Subjek tunggal 'Compass' -> 'points'."
+      },
+      {
+        act: "BABAK 1: ORIENTATION (Tokoh, Waktu & Tempat)",
+        question: "[Auxiliary] '___ Clara know how to fix the crystal?'",
+        options: ["Do", "Does", "Have", "Has"],
+        correct_index: 1,
+        explanation: "Kalimat tanya Simple Present untuk subjek orang ketiga tunggal ('Clara') menggunakan 'Does'."
+      },
+
+      // BABAK 2: EVENTS
+      {
+        act: "BABAK 2: EVENTS (Urutan Kejadian Utama)",
+        question: "[Structure] Urutan peristiwa utama dalam cerita disebut...",
+        options: ["Orientation", "Events", "Resolution", "Re-orientation"],
+        correct_index: 1,
+        explanation: "'Events' berisi rangkaian kejadian utama yang dialami tokoh secara berurutan."
+      },
+      {
+        act: "BABAK 2: EVENTS (Urutan Kejadian Utama)",
+        question: "[Simple Past] 'Suddenly, a spark ___ out of the panel.'",
+        options: ["fly", "flies", "flew", "flown"],
+        correct_index: 2,
+        explanation: "Irregular verb bentuk lampau (Verb 2) dari kata kerja 'fly' adalah 'flew'."
+      },
+      {
+        act: "BABAK 2: EVENTS (Urutan Kejadian Utama)",
+        question: "[Past Perfect] 'Before Arka arrived, the wind ___ the door.'",
+        options: ["had blown", "has blown", "have blow", "had blew"],
+        correct_index: 0,
+        explanation: "Kejadian yang selesai lebih dulu di masa lalu memakai Past Perfect: 'had + Verb 3' ('had blown')."
+      },
+      {
+        act: "BABAK 2: EVENTS (Urutan Kejadian Utama)",
+        question: "[Auxiliary] 'The travelers ___ three spare batteries.'",
+        options: ["has", "have", "does", "had been"],
+        correct_index: 1,
+        explanation: "Subjek jamak ('The travelers' / they) menggunakan kata kerja 'have', bukan 'has'."
+      },
+      {
+        act: "BABAK 2: EVENTS (Urutan Kejadian Utama)",
+        question: "[Simple Past] 'They ___ panic when the alarm rang.'",
+        options: ["do not", "does not", "did not", "had not"],
+        correct_index: 2,
+        explanation: "Bentuk negatif pada Simple Past Tense menggunakan 'did not' diikuti Verb 1 ('panic')."
+      },
+
+      // BABAK 3: RE-ORIENTATION
+      {
+        act: "BABAK 3: RE-ORIENTATION (Kesimpulan & Perasaan)",
+        question: "[Past Perfect] 'After the ship ___ safely, Arka smiled.'",
+        options: ["had landed", "has land", "have landed", "had land"],
+        correct_index: 0,
+        explanation: "Kapal mendarat lebih dulu sebelum Arka tersenyum -> Past Perfect 'had landed'."
+      },
+      {
+        act: "BABAK 3: RE-ORIENTATION (Kesimpulan & Perasaan)",
+        question: "[Structure] Bagian penutup & kesan pribadi penulis disebut...",
+        options: ["Identification", "Orientation", "Re-orientation", "Description"],
+        correct_index: 2,
+        explanation: "'Re-orientation' adalah penutup Recount Text yang memuat kesimpulan dan perasaan tokoh."
+      },
+      {
+        act: "BABAK 3: RE-ORIENTATION (Kesimpulan & Perasaan)",
+        question: "[Simple Past] 'It ___ the best adventure of my life.'",
+        options: ["is", "was", "were", "has"],
+        correct_index: 1,
+        explanation: "Menceritakan pengalaman yang telah berlalu dengan subjek tunggal 'It' memakai 'was'."
+      }
+    ];
+
+    function sampleQuestions(bank, count) {
+      const copy = [...bank];
+      for (let i = copy.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [copy[i], copy[j]] = [copy[j], copy[i]];
+      }
+      return copy.slice(0, Math.min(count, copy.length));
+    }
+
+    // =========================================================================
+    // 3. ENTITAS GAME
+    // =========================================================================
+    class Star {
+      constructor() {
+        this.reset(true);
+      }
+      reset(randomY = false) {
+        this.x = Math.random() * SCREEN_WIDTH;
+        this.y = randomY ? Math.random() * SCREEN_HEIGHT : 0;
+        this.speed = 1.0 + Math.random() * 3.0;
+        this.size = this.speed < 2.2 ? 1.2 : 2.1;
+        const b = Math.floor(130 + Math.random() * 125);
+        this.color = `rgb(${b}, ${b}, ${Math.min(255, b + 20)})`;
+      }
+      update() {
+        this.y += this.speed;
+        if (this.y > SCREEN_HEIGHT) this.reset(false);
+      }
+      draw(c) {
+        c.fillStyle = this.color;
+        c.beginPath();
+        c.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+        c.fill();
+      }
+    }
+
+    class Particle {
+      constructor(x, y, color) {
+        this.x = x;
+        this.y = y;
+        const angle = Math.random() * Math.PI * 2;
+        const speed = 2.0 + Math.random() * 4.5;
+        this.vx = Math.cos(angle) * speed;
+        this.vy = Math.sin(angle) * speed;
+        this.life = Math.floor(20 + Math.random() * 18);
+        this.maxLife = this.life;
+        this.color = color;
+        this.radius = 3 + Math.random() * 3;
+      }
+      update() {
+        this.x += this.vx;
+        this.y += this.vy;
+        this.vx *= 0.95;
+        this.vy *= 0.95;
+        this.life -= 1;
+      }
+      draw(c) {
+        if (this.life <= 0) return;
+        c.save();
+        c.globalAlpha = Math.max(0, this.life / this.maxLife);
+        c.fillStyle = this.color;
+        c.beginPath();
+        c.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+        c.fill();
+        c.restore();
+      }
+    }
+
+    class Laser {
+      constructor(x, y) {
+        this.width = 6;
+        this.height = 20;
+        this.x = x - this.width / 2;
+        this.y = y - this.height;
+        this.speed = 11;
+      }
+      update() {
+        this.y -= this.speed;
+      }
+      draw(c) {
+        c.fillStyle = COLORS.cyan;
+        roundRect(c, this.x - 2, this.y - 2, this.width + 4, this.height + 4, 4);
+        c.fill();
+
+        c.fillStyle = COLORS.white;
+        roundRect(c, this.x, this.y, this.width, this.height, 3);
+        c.fill();
+      }
+      getRect() {
+        return { x: this.x, y: this.y, w: this.width, h: this.height };
+      }
+    }
+
+    class AnswerPod {
+      constructor(index, label, text, xCenter, yStart, speed) {
+        this.index = index;
+        this.label = label;
+        this.text = text;
+        this.width = 185;
+        this.height = 64;
+        this.baseX = xCenter;
+        this.x = xCenter - this.width / 2;
+        this.y = yStart;
+        this.speed = speed;
+        this.wobbleOffset = Math.random() * Math.PI * 2;
+      }
+      update(tick) {
+        this.y += this.speed;
+        const centerX = this.baseX + Math.sin(tick * 0.04 + this.wobbleOffset) * 14;
+        this.x = centerX - this.width / 2;
+      }
+      draw(c) {
+        c.save();
+        c.fillStyle = "rgba(20, 35, 68, 0.94)";
+        roundRect(c, this.x, this.y, this.width, this.height, 12);
+        c.fill();
+        c.lineWidth = 2;
+        c.strokeStyle = COLORS.cyan;
+        c.stroke();
+
+        c.fillStyle = COLORS.indigo;
+        roundRect(c, this.x + 8, this.y + 6, 26, 22, 6);
+        c.fill();
+
+        c.fillStyle = COLORS.white;
+        c.font = "bold 13px 'Segoe UI', Arial, sans-serif";
+        c.textAlign = "center";
+        c.textBaseline = "middle";
+        c.fillText(this.label, this.x + 21, this.y + 17);
+
+        let fontSize = 16;
+        c.font = `bold ${fontSize}px 'Segoe UI', Arial, sans-serif`;
+        if (c.measureText(this.text).width > this.width - 18) {
+          fontSize = 13;
+          c.font = `bold ${fontSize}px 'Segoe UI', Arial, sans-serif`;
+        }
+        c.fillStyle = COLORS.white;
+        c.fillText(this.text, this.x + this.width / 2, this.y + 44);
+        c.restore();
+      }
+      getRect() {
+        return { x: this.x, y: this.y, w: this.width, h: this.height };
+      }
+    }
+
+    class HazardMeteor {
+      constructor() {
+        this.radius = 15 + Math.random() * 7;
+        this.x = 60 + Math.random() * (SCREEN_WIDTH - 120);
+        this.y = -120 + Math.random() * 90;
+        this.speed = 1.5 + Math.random() * 1.1;
+        this.angle = 0;
+        this.rotSpeed = (Math.random() - 0.5) * 6;
+      }
+      update() {
+        this.y += this.speed;
+        this.angle += this.rotSpeed;
+      }
+      getRect() {
+        const pad = 4;
+        return {
+          x: this.x - this.radius + pad,
+          y: this.y - this.radius + pad,
+          w: (this.radius - pad) * 2,
+          h: (this.radius - pad) * 2
+        };
+      }
+      draw(c) {
+        c.save();
+        c.beginPath();
+        for (let i = 0; i < 7; i++) {
+          const rad = ((this.angle + i * (360 / 7)) * Math.PI) / 180;
+          const r = i % 2 === 0 ? this.radius : this.radius * 0.78;
+          const px = this.x + Math.cos(rad) * r;
+          const py = this.y + Math.sin(rad) * r;
+          if (i === 0) c.moveTo(px, py);
+          else c.lineTo(px, py);
+        }
+        c.closePath();
+        c.fillStyle = "#78350f";
+        c.fill();
+        c.lineWidth = 2;
+        c.strokeStyle = COLORS.orange;
+        c.stroke();
+        c.restore();
+      }
+    }
+
+    class ChronoShip {
+      constructor() {
+        this.width = 56;
+        this.height = 48;
+        this.x = SCREEN_WIDTH / 2 - 28;
+        this.y = SCREEN_HEIGHT - 125;
+        this.speed = 7;
+        this.invulnerableTimer = 0;
+      }
+      get centerX() {
+        return this.x + this.width / 2;
+      }
+      set centerX(val) {
+        this.x = val - this.width / 2;
+      }
+      get top() {
+        return this.y;
+      }
+      get bottom() {
+        return this.y + this.height;
+      }
+      getRect() {
+        return { x: this.x, y: this.y, w: this.width, h: this.height };
+      }
+      update(keys, moveLeft, moveRight) {
+        if (keys["ArrowLeft"] || keys["KeyA"] || moveLeft) this.x -= this.speed;
+        if (keys["ArrowRight"] || keys["KeyD"] || moveRight) this.x += this.speed;
+
+        if (this.x < 20) this.x = 20;
+        if (this.x + this.width > SCREEN_WIDTH - 20) this.x = SCREEN_WIDTH - 20 - this.width;
+
+        if (this.invulnerableTimer > 0) this.invulnerableTimer -= 1;
+      }
+      draw(c, tick) {
+        if (this.invulnerableTimer > 0 && Math.floor(tick / 4) % 2 === 0) return;
+
+        const cx = this.centerX;
+        const cy = this.y + this.height / 2;
+        const flameH = 10 + Math.random() * 8;
+
+        c.fillStyle = COLORS.orange;
+        c.beginPath();
+        c.moveTo(cx - 10, this.bottom - 4);
+        c.lineTo(cx + 10, this.bottom - 4);
+        c.lineTo(cx, this.bottom + flameH);
+        c.closePath();
+        c.fill();
+
+        c.fillStyle = COLORS.gold;
+        c.beginPath();
+        c.moveTo(cx - 5, this.bottom - 4);
+        c.lineTo(cx + 5, this.bottom - 4);
+        c.lineTo(cx, this.bottom + flameH - 5);
+        c.closePath();
+        c.fill();
+
+        c.fillStyle = COLORS.indigo;
+        c.beginPath();
+        c.moveTo(cx, this.top + 8);
+        c.lineTo(this.x, this.bottom - 6);
+        c.lineTo(this.x + this.width, this.bottom - 6);
+        c.closePath();
+        c.fill();
+        c.lineWidth = 2;
+        c.strokeStyle = COLORS.cyan;
+        c.stroke();
+
+        c.fillStyle = COLORS.white;
+        c.beginPath();
+        c.moveTo(cx, this.top);
+        c.lineTo(cx - 12, this.bottom - 4);
+        c.lineTo(cx + 12, this.bottom - 4);
+        c.closePath();
+        c.fill();
+
+        c.fillStyle = COLORS.cyan;
+        c.beginPath();
+        c.ellipse(cx, cy + 2, 5, 8, 0, 0, Math.PI * 2);
+        c.fill();
+      }
+    }
+
+    // =========================================================================
+    // 4. FUNGSI BANTU UI & TABRAKAN
+    // =========================================================================
+    function roundRect(c, x, y, w, h, r) {
+      const radius = Math.min(r, w / 2, h / 2);
+      c.beginPath();
+      c.moveTo(x + radius, y);
+      c.arcTo(x + w, y, x + w, y + h, radius);
+      c.arcTo(x + w, y + h, x, y + h, radius);
+      c.arcTo(x, y + h, x, y, radius);
+      c.arcTo(x, y, x + w, y, radius);
+      c.closePath();
+    }
+
+    function rectsOverlap(a, b) {
+      return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+    }
+
+    function pointInRect(px, py, rect) {
+      return rect && px >= rect.x && px <= rect.x + rect.w && py >= rect.y && py <= rect.y + rect.h;
+    }
+
+    function drawPanel(c, rect, fillColor, strokeColor, strokeWidth = 2, radius = 12) {
+      c.save();
+      c.fillStyle = fillColor;
+      roundRect(c, rect.x, rect.y, rect.w, rect.h, radius);
+      c.fill();
+      if (strokeColor) {
+        c.lineWidth = strokeWidth;
+        c.strokeStyle = strokeColor;
+        c.stroke();
+      }
+      c.restore();
+    }
+
+    function drawButton(c, rect, text, font, mousePos, baseCol, hoverCol, borderCol) {
+      const hovered = pointInRect(mousePos.x, mousePos.y, rect);
+      drawPanel(c, rect, hovered ? hoverCol : baseCol, borderCol, 2, 10);
+      c.save();
+      c.fillStyle = COLORS.white;
+      c.font = font;
+      c.textAlign = "center";
+      c.textBaseline = "middle";
+      c.fillText(text, rect.x + rect.w / 2, rect.y + rect.h / 2);
+      c.restore();
+      return hovered;
+    }
+
+    function wrapTextLines(c, text, maxWidth) {
+      const paragraphs = text.split("\n");
+      const lines = [];
+      for (const para of paragraphs) {
+        const words = para.split(" ");
+        let current = "";
+        for (const word of words) {
+          const test = current ? `${current} ${word}` : word;
+          if (c.measureText(test).width <= maxWidth) {
+            current = test;
+          } else {
+            if (current) lines.push(current);
+            current = word;
+          }
+        }
+        if (current) lines.push(current);
+      }
+      return lines;
+    }
+
+    function drawWrappedText(c, text, font, color, rect, lineHeight) {
+      c.save();
+      c.font = font;
+      c.fillStyle = color;
+      c.textAlign = "left";
+      c.textBaseline = "top";
+      const lines = wrapTextLines(c, text, rect.w);
+      let y = rect.y;
+      for (const line of lines) {
+        if (y + lineHeight > rect.y + rect.h + 4) break;
+        c.fillText(line, rect.x, y);
+        y += lineHeight;
+      }
+      c.restore();
+    }
+
+    function drawHeart(c, x, y, size, active) {
+      c.save();
+      c.fillStyle = active ? COLORS.heartActive : COLORS.heartLost;
+      const r = size / 4;
+      c.beginPath();
+      c.arc(x - r, y - r / 2, r, 0, Math.PI * 2);
+      c.arc(x + r, y - r / 2, r, 0, Math.PI * 2);
+      c.fill();
+
+      c.beginPath();
+      c.moveTo(x - size / 2, y - r / 4);
+      c.lineTo(x + size / 2, y - r / 4);
+      c.lineTo(x, y + size / 2 + 2);
+      c.closePath();
+      c.fill();
+      c.restore();
+    }
+
+    function drawBackground(c, img, topCol, botCol) {
+      if (img && img.loaded) {
+        c.drawImage(img, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+      } else {
+        const grad = c.createLinearGradient(0, 0, 0, SCREEN_HEIGHT);
+        grad.addColorStop(0, topCol);
+        grad.addColorStop(1, botCol);
+        c.fillStyle = grad;
+        c.fillRect(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+      }
+    }
+
+    function getGradeInfo(score, maxScore) {
+      const pct = maxScore > 0 ? (score / maxScore) * 100 : 0;
+      if (pct >= 90) return { text: "S / A (Ace Time-Pilot - Luar Biasa!)", color: COLORS.gold };
+      if (pct >= 75) return { text: "B (Chrono Commander - Sangat Baik!)", color: COLORS.cyan };
+      if (pct >= 60) return { text: "C (Space Cadet - Cukup Baik)", color: COLORS.success };
+      return { text: "D (Rookie Pilot - Ayo Berlatih Lagi!)", color: COLORS.danger };
+    }
+
+    // =========================================================================
+    // 5. KELAS UTAMA GAME
+    // =========================================================================
+    class TimeTravelShooterGame {
+      constructor() {
+        this.state = "MENU";
+        this.playerName = "";
+        this.nameWarning = false;
+        this.stars = Array.from({ length: 55 }, () => new Star());
+        this.tick = 0;
+
+        this.keys = {};
+        this.pointerDown = false;
+        this.pointerPos = { x: 0, y: 0 };
+        this.isDraggingShip = false;
+
+        this.muteBtnRect = { x: SCREEN_WIDTH - 132, y: 14, w: 112, h: 30 };
+        this.btnLeftRect = { x: 20, y: SCREEN_HEIGHT - 64, w: 110, h: 50 };
+        this.btnRightRect = { x: 145, y: SCREEN_HEIGHT - 64, w: 110, h: 50 };
+        this.btnFireRect = { x: SCREEN_WIDTH - 155, y: SCREEN_HEIGHT - 64, w: 135, h: 50 };
+        this.startBtn = { x: 290, y: 410, w: 320, h: 52 };
+        this.continueBtn = { x: 330, y: 378, w: 240, h: 48 };
+        this.replayBtn = { x: 300, y: 440, w: 300, h: 52 };
+
+        this.activeWaves = [];
+        this.resetGame();
+        this.bindEvents();
+      }
+
+      resetGame() {
+        this.score = 0;
+        this.lives = 3;
+        this.maxLives = 3;
+        this.waveIdx = 0;
+        this.activeWaves = sampleQuestions(QUESTION_BANK, 10);
+        this.ship = new ChronoShip();
+        this.lasers = [];
+        this.pods = [];
+        this.meteors = [];
+        this.particles = [];
+        this.lastShotTime = 0;
+        this.meteorSpawnTimer = 0;
+        this.feedbackTimer = 0;
+        this.feedbackReason = "";
+        this.isVictory = false;
+        this.spawnWavePods();
+      }
+
+      spawnWavePods() {
+        this.pods = [];
+        this.lasers = [];
+        if (this.waveIdx >= this.activeWaves.length) return;
+
+        const wave = this.activeWaves[this.waveIdx];
+        const labels = ["A", "B", "C", "D"];
+        const laneX = [135, 345, 555, 765];
+        const fallSpeed = 0.28 + this.waveIdx * 0.012;
+
+        wave.options.forEach((optText, i) => {
+          const startY = 115 - (i % 2) * 14;
+          this.pods.push(new AnswerPod(i, labels[i], optText, laneX[i], startY, fallSpeed));
+        });
+      }
+
+      spawnExplosion(x, y, color, count = 22) {
+        for (let i = 0; i < count; i++) {
+          this.particles.push(new Particle(x, y, color));
+        }
+      }
+
+      fireLaser() {
+        const now = performance.now();
+        if (now - this.lastShotTime >= 260) {
+          this.lasers.push(new Laser(this.ship.centerX, this.ship.top));
+          this.lastShotTime = now;
+          playLaserSfx();
+        }
+      }
+
+      triggerWrongAnswer(reasonText) {
+        playWrongSfx();
+        this.lives -= 1;
+        this.feedbackReason = reasonText;
+        this.state = "FEEDBACK_WRONG";
+      }
+
+      advanceWave() {
+        if (this.lives <= 0) {
+          this.isVictory = false;
+          this.state = "END";
+          return;
+        }
+        this.waveIdx += 1;
+        if (this.waveIdx >= this.activeWaves.length) {
+          this.isVictory = true;
+          this.state = "END";
+        } else {
+          this.spawnWavePods();
+          this.state = "PLAYING";
+        }
+      }
+
+      startFromMenu() {
+        const trimmed = pilotInput.value.trim();
+        if (!trimmed) {
+          this.nameWarning = true;
+          pilotInput.focus();
+          return;
+        }
+        this.playerName = trimmed;
+        this.nameWarning = false;
+        this.resetGame();
+        this.state = "PLAYING";
+        this.syncInputVisibility();
+      }
+
+      syncInputVisibility() {
+        pilotInput.style.display = this.state === "MENU" ? "block" : "none";
+      }
+
+      canvasCoords(clientX, clientY) {
+        const rect = canvas.getBoundingClientRect();
+        return {
+          x: ((clientX - rect.left) / rect.width) * SCREEN_WIDTH,
+          y: ((clientY - rect.top) / rect.height) * SCREEN_HEIGHT
+        };
+      }
+
+      drawMuteButton() {
+        const label = soundMuted ? "SUARA: OFF" : "SUARA: ON";
+        const baseCol = soundMuted ? "#334155" : "#0e7490";
+        const hoverCol = soundMuted ? "#475569" : "#0891b2";
+        drawButton(
+          ctx,
+          this.muteBtnRect,
+          label,
+          "bold 12px 'Segoe UI', Arial, sans-serif",
+          this.pointerPos,
+          baseCol,
+          hoverCol,
+          COLORS.cyan
+        );
+      }
+
+      bindEvents() {
+        window.addEventListener("keydown", (e) => {
+          this.keys[e.code] = true;
+          getAudioCtx();
+          startBgmIfReady();
+
+          if (this.state === "MENU" && e.code === "Enter") {
+            e.preventDefault();
+            this.startFromMenu();
+          } else if (this.state === "FEEDBACK_WRONG" && (e.code === "Enter" || e.code === "Space")) {
+            e.preventDefault();
+            this.advanceWave();
+          } else if (this.state === "PLAYING" && e.code === "Space") {
+            e.preventDefault();
+          }
+        });
+
+        window.addEventListener("keyup", (e) => {
+          this.keys[e.code] = false;
+        });
+
+        pilotInput.addEventListener("input", () => {
+          if (pilotInput.value.trim()) this.nameWarning = false;
+        });
+
+        canvas.addEventListener("pointermove", (e) => {
+          this.pointerPos = this.canvasCoords(e.clientX, e.clientY);
+        });
+
+        canvas.addEventListener("pointerdown", (e) => {
+          const pos = this.canvasCoords(e.clientX, e.clientY);
+          this.pointerPos = pos;
+          this.pointerDown = true;
+
+          if (pointInRect(pos.x, pos.y, this.muteBtnRect)) {
+            toggleMute();
+            return;
+          }
+
+          getAudioCtx();
+          startBgmIfReady();
+
+          if (this.state === "MENU") {
+            if (pointInRect(pos.x, pos.y, this.startBtn)) {
+              this.startFromMenu();
+            }
+          } else if (this.state === "PLAYING") {
+            if (pointInRect(pos.x, pos.y, this.btnFireRect)) {
+              this.fireLaser();
+            } else if (!pointInRect(pos.x, pos.y, this.btnLeftRect) && !pointInRect(pos.x, pos.y, this.btnRightRect)) {
+              this.isDraggingShip = true;
+              this.fireLaser();
+            }
+          } else if (this.state === "FEEDBACK_WRONG") {
+            if (pointInRect(pos.x, pos.y, this.continueBtn)) {
+              this.advanceWave();
+            }
+          } else if (this.state === "END") {
+            if (pointInRect(pos.x, pos.y, this.replayBtn)) {
+              this.resetGame();
+              this.state = "MENU";
+              this.syncInputVisibility();
+            }
+          }
+        });
+
+        window.addEventListener("pointerup", () => {
+          this.pointerDown = false;
+          this.isDraggingShip = false;
+        });
+      }
+
+      updateGameplay() {
+        const touchLeft = this.pointerDown && pointInRect(this.pointerPos.x, this.pointerPos.y, this.btnLeftRect);
+        const touchRight = this.pointerDown && pointInRect(this.pointerPos.x, this.pointerPos.y, this.btnRightRect);
+        const touchFire = this.pointerDown && pointInRect(this.pointerPos.x, this.pointerPos.y, this.btnFireRect);
+
+        if (this.isDraggingShip && this.pointerDown && !touchLeft && !touchRight && !touchFire) {
+          this.ship.centerX = Math.max(48, Math.min(SCREEN_WIDTH - 48, this.pointerPos.x));
+        }
+
+        this.ship.update(this.keys, touchLeft, touchRight);
+
+        if (this.keys["Space"] || touchFire) {
+          this.fireLaser();
+        }
+
+        for (let i = this.lasers.length - 1; i >= 0; i--) {
+          this.lasers[i].update();
+          if (this.lasers[i].y + this.lasers[i].height < 125) {
+            this.lasers.splice(i, 1);
+          }
+        }
+
+        this.meteorSpawnTimer += 1;
+        if (this.meteorSpawnTimer >= 150) {
+          this.meteors.push(new HazardMeteor());
+          this.meteorSpawnTimer = 0;
+        }
+
+        for (let i = this.meteors.length - 1; i >= 0; i--) {
+          const meteor = this.meteors[i];
+          meteor.update();
+          const mRect = meteor.getRect();
+
+          if (meteor.y - meteor.radius > SCREEN_HEIGHT) {
+            this.meteors.splice(i, 1);
+            continue;
+          }
+
+          let hitByLaser = false;
+          for (let j = this.lasers.length - 1; j >= 0; j--) {
+            if (rectsOverlap(mRect, this.lasers[j].getRect())) {
+              this.lasers.splice(j, 1);
+              this.spawnExplosion(meteor.x, meteor.y, COLORS.orange, 14);
+              this.score += 2;
+              hitByLaser = true;
+              break;
+            }
+          }
+          if (hitByLaser) {
+            this.meteors.splice(i, 1);
+            continue;
+          }
+
+          if (rectsOverlap(mRect, this.ship.getRect()) && this.ship.invulnerableTimer === 0) {
+            this.meteors.splice(i, 1);
+            this.spawnExplosion(this.ship.centerX, this.ship.y + this.ship.height / 2, COLORS.danger, 25);
+            this.ship.invulnerableTimer = 90;
+            playWrongSfx();
+            this.lives -= 1;
+            if (this.lives <= 0) {
+              this.isVictory = false;
+              this.state = "END";
+              return;
+            }
+          }
+        }
+
+        const wave = this.activeWaves[this.waveIdx];
+        const correctIdx = wave.correct_index;
+
+        for (const pod of this.pods) {
+          pod.update(this.tick);
+          const pRect = pod.getRect();
+
+          if (pRect.y + pRect.h >= SCREEN_HEIGHT - 75) {
+            this.spawnExplosion(pRect.x + pRect.w / 2, pRect.y + pRect.h / 2, COLORS.danger, 30);
+            this.triggerWrongAnswer(
+              `Waktu habis! Kapsul jawaban melewati batas pertahanan.\n${wave.explanation}`
+            );
+            return;
+          }
+
+          for (let j = this.lasers.length - 1; j >= 0; j--) {
+            if (rectsOverlap(pRect, this.lasers[j].getRect())) {
+              this.lasers.splice(j, 1);
+              if (pod.index === correctIdx) {
+                playCorrectSfx();
+                this.score += 10;
+                this.spawnExplosion(pRect.x + pRect.w / 2, pRect.y + pRect.h / 2, COLORS.success, 35);
+                this.state = "FEEDBACK_CORRECT";
+                this.feedbackTimer = performance.now();
+                return;
+              } else {
+                this.spawnExplosion(pRect.x + pRect.w / 2, pRect.y + pRect.h / 2, COLORS.danger, 30);
+                const chosenLabel = `${pod.label}. ${pod.text}`;
+                this.triggerWrongAnswer(
+                  `Kamu menembak '${chosenLabel}' (Kurang tepat).\n${wave.explanation}`
+                );
+                return;
+              }
+            }
+          }
+        }
+      }
+
+      drawMenu() {
+        drawBackground(ctx, bgMenuImg, "#0a0f26", "#26184a");
+        this.stars.forEach((s) => s.draw(ctx));
+
+        drawPanel(
+          ctx,
+          { x: 100, y: 55, w: 700, h: 490 },
+          "rgba(15, 23, 42, 0.90)",
+          COLORS.cyan,
+          2,
+          18
+        );
+
+        drawPanel(ctx, { x: 295, y: 78, w: 310, h: 30 }, COLORS.indigo, COLORS.cyan, 1, 15);
+        ctx.save();
+        ctx.fillStyle = COLORS.white;
+        ctx.font = "bold 14px 'Segoe UI', Arial, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("Luthfiyah Humairah", SCREEN_WIDTH / 2, 93);
+
+        ctx.fillStyle = COLORS.gold;
+        ctx.font = "bold 32px 'Segoe UI', Arial, sans-serif";
+        ctx.fillText("Time-Travel Recount Shooter", SCREEN_WIDTH / 2, 142);
+
+        ctx.fillStyle = COLORS.lightGray;
+        ctx.font = "18px 'Segoe UI', Arial, sans-serif";
+        ctx.fillText("Kendalikan Pesawat Waktu & Tembak Kapsul Jawaban yang Benar!", SCREEN_WIDTH / 2, 180);
+
+        drawPanel(
+          ctx,
+          { x: 150, y: 205, w: 600, h: 74 },
+          "rgba(30, 41, 59, 0.92)",
+          "#475569",
+          1,
+          10
+        );
+        ctx.fillStyle = COLORS.cyan;
+        ctx.font = "bold 13px 'Segoe UI', Arial, sans-serif";
+        ctx.fillText("KONTROL HP / SENTUH:  Geser Jari di Layar atau Tekan Tombol [< KIRI] [KANAN >]", SCREEN_WIDTH / 2, 228);
+
+        ctx.fillStyle = COLORS.gold;
+        ctx.fillText("KONTROL LAPTOP & TEMBAK:  Tombol [A/D] / Panah  |  Tembak: [TEMBAK] / [SPASI]", SCREEN_WIDTH / 2, 256);
+
+        ctx.fillStyle = COLORS.white;
+        ctx.font = "bold 18px 'Segoe UI', Arial, sans-serif";
+        ctx.fillText("Masukkan Nama Pilot Penjelajah Waktu:", SCREEN_WIDTH / 2, 306);
+
+        if (this.nameWarning) {
+          ctx.fillStyle = COLORS.danger;
+          ctx.font = "bold 14px 'Segoe UI', Arial, sans-serif";
+          ctx.fillText("* Ketik nama pilot terlebih dahulu sebelum terbang!", SCREEN_WIDTH / 2, 386);
+        }
+
+        ctx.fillStyle = COLORS.muted;
+        ctx.font = "bold 14px 'Segoe UI', Arial, sans-serif";
+        ctx.fillText("3 Babak (Orientation - Events - Re-orientation)", SCREEN_WIDTH / 2, 502);
+        ctx.restore();
+
+        drawButton(
+          ctx,
+          this.startBtn,
+          "Luncurkan Pesawat!",
+          "bold 19px 'Segoe UI', Arial, sans-serif",
+          this.pointerPos,
+          COLORS.success,
+          "#059669",
+          "#6ee7b7"
+        );
+      }
+
+      drawGameplay() {
+        drawBackground(ctx, bgStoryImg, COLORS.bgTop, COLORS.bgBottom);
+        this.stars.forEach((s) => s.draw(ctx));
+
+        const wave = this.activeWaves[this.waveIdx];
+        const defenseY = SCREEN_HEIGHT - 75;
+
+        ctx.save();
+        ctx.strokeStyle = "rgba(244, 63, 94, 0.65)";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(0, defenseY);
+        ctx.lineTo(SCREEN_WIDTH, defenseY);
+        ctx.stroke();
+        ctx.restore();
+
+        this.meteors.forEach((m) => m.draw(ctx));
+        this.pods.forEach((p) => p.draw(ctx));
+        this.lasers.forEach((l) => l.draw(ctx));
+        this.ship.draw(ctx, this.tick);
+        this.particles.forEach((p) => p.draw(ctx));
+
+        const leftActive = this.pointerDown && pointInRect(this.pointerPos.x, this.pointerPos.y, this.btnLeftRect);
+        const rightActive = this.pointerDown && pointInRect(this.pointerPos.x, this.pointerPos.y, this.btnRightRect);
+        const fireActive = this.pointerDown && pointInRect(this.pointerPos.x, this.pointerPos.y, this.btnFireRect);
+
+        drawPanel(ctx, this.btnLeftRect, leftActive ? COLORS.cyan : COLORS.panelMid, COLORS.cyan, 2, 12);
+        ctx.save();
+        ctx.font = "bold 17px 'Segoe UI', Arial, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = leftActive ? COLORS.panelDark : COLORS.white;
+        ctx.fillText("<< KIRI", this.btnLeftRect.x + this.btnLeftRect.w / 2, this.btnLeftRect.y + this.btnLeftRect.h / 2);
+
+        drawPanel(ctx, this.btnRightRect, rightActive ? COLORS.cyan : COLORS.panelMid, COLORS.cyan, 2, 12);
+        ctx.fillStyle = rightActive ? COLORS.panelDark : COLORS.white;
+        ctx.fillText("KANAN >>", this.btnRightRect.x + this.btnRightRect.w / 2, this.btnRightRect.y + this.btnRightRect.h / 2);
+
+        ctx.fillStyle = COLORS.muted;
+        ctx.font = "bold 13px 'Segoe UI', Arial, sans-serif";
+        ctx.fillText("Geser jari di layar atau tekan tombol KIRI / KANAN", SCREEN_WIDTH / 2 + 15, SCREEN_HEIGHT - 39);
+
+        drawPanel(ctx, this.btnFireRect, fireActive ? COLORS.gold : COLORS.danger, COLORS.gold, 2, 12);
+        ctx.font = "bold 17px 'Segoe UI', Arial, sans-serif";
+        ctx.fillStyle = fireActive ? COLORS.panelDark : COLORS.white;
+        ctx.fillText("TEMBAK!", this.btnFireRect.x + this.btnFireRect.w / 2, this.btnFireRect.y + this.btnFireRect.h / 2);
+        ctx.restore();
+
+        const topPanel = { x: 15, y: 10, w: SCREEN_WIDTH - 30, h: 118 };
+        drawPanel(ctx, topPanel, "rgba(15, 23, 42, 0.94)", COLORS.indigo, 2, 12);
+
+        ctx.save();
+        ctx.textBaseline = "top";
+        ctx.fillStyle = COLORS.cyan;
+        ctx.font = "bold 18px 'Segoe UI', Arial, sans-serif";
+        ctx.textAlign = "left";
+        ctx.fillText(`Pilot: ${this.playerName}`, topPanel.x + 16, topPanel.y + 10);
+
+        ctx.fillStyle = COLORS.gold;
+        ctx.textAlign = "center";
+        ctx.fillText(
+          `Soal: ${this.waveIdx + 1}/${this.activeWaves.length}   |   Skor: ${this.score}`,
+          SCREEN_WIDTH / 2 - 15,
+          topPanel.y + 10
+        );
+
+        ctx.fillStyle = COLORS.white;
+        ctx.textAlign = "left";
+        ctx.fillText("Nyawa:", topPanel.x + topPanel.w - 280, topPanel.y + 10);
+        for (let i = 0; i < this.maxLives; i++) {
+          drawHeart(ctx, topPanel.x + topPanel.w - 200 + i * 26, topPanel.y + 19, 18, i < this.lives);
+        }
+
+        ctx.fillStyle = COLORS.cyan;
+        ctx.font = "bold 14px 'Segoe UI', Arial, sans-serif";
+        ctx.fillText(wave.act, topPanel.x + 16, topPanel.y + 38);
+        ctx.restore();
+
+        drawWrappedText(
+          ctx,
+          `${this.waveIdx + 1}. ${wave.question}`,
+          "bold 17px 'Segoe UI', Arial, sans-serif",
+          COLORS.white,
+          { x: topPanel.x + 16, y: topPanel.y + 60, w: topPanel.w - 32, h: 52 },
+          22
+        );
+
+        if (this.state === "FEEDBACK_CORRECT") {
+          drawPanel(ctx, { x: 210, y: 240, w: 480, h: 120 }, COLORS.successBg, COLORS.success, 3, 16);
+          ctx.save();
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillStyle = COLORS.success;
+          ctx.font = "bold 30px 'Segoe UI', Arial, sans-serif";
+          ctx.fillText("TARGET HANCUR! +10", SCREEN_WIDTH / 2, 282);
+          ctx.fillStyle = COLORS.white;
+          ctx.font = "17px 'Segoe UI', Arial, sans-serif";
+          ctx.fillText("Jawaban Benar! Bersiap ke gelombang berikutnya...", SCREEN_WIDTH / 2, 326);
+          ctx.restore();
+
+          if (performance.now() - this.feedbackTimer >= 1100) {
+            this.advanceWave();
+          }
+        }
+
+        if (this.state === "FEEDBACK_WRONG") {
+          ctx.save();
+          ctx.fillStyle = "rgba(0, 0, 0, 0.65)";
+          ctx.fillRect(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+          ctx.restore();
+
+          drawPanel(ctx, { x: 140, y: 155, w: 620, h: 290 }, COLORS.dangerBg, COLORS.danger, 3, 16);
+
+          ctx.save();
+          ctx.fillStyle = "#fecdd3";
+          ctx.font = "bold 28px 'Segoe UI', Arial, sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText("TEMBAKAN MELESET! (-1 Nyawa)", SCREEN_WIDTH / 2, 200);
+
+          ctx.strokeStyle = COLORS.danger;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(175, 230);
+          ctx.lineTo(725, 230);
+          ctx.stroke();
+          ctx.restore();
+
+          drawWrappedText(
+            ctx,
+            this.feedbackReason,
+            "16px 'Segoe UI', Arial, sans-serif",
+            COLORS.white,
+            { x: 175, y: 244, w: 550, h: 120 },
+            23
+          );
+
+          drawButton(
+            ctx,
+            this.continueBtn,
+            "Lanjut Terbang",
+            "bold 19px 'Segoe UI', Arial, sans-serif",
+            this.pointerPos,
+            COLORS.danger,
+            "#be123c",
+            "#fda4af"
+          );
+        }
+      }
+
+      drawEndScreen() {
+        drawBackground(ctx, bgMenuImg, "#0a0f26", "#26184a");
+        this.stars.forEach((s) => s.draw(ctx));
+
+        const bCol = this.isVictory ? COLORS.gold : COLORS.danger;
+        drawPanel(ctx, { x: 140, y: 75, w: 620, h: 450 }, "rgba(15, 23, 42, 0.94)", bCol, 3, 18);
+
+        const hTxt = this.isVictory ? "MISSION ACCOMPLISHED!" : "GAME OVER! PESAWAT RUSAK";
+        const hCol = this.isVictory ? COLORS.gold : COLORS.danger;
+        const dTxt = this.isVictory
+          ? "Luar biasa! Kamu berhasil mengamankan seluruh garis waktu Profesor Arka."
+          : "Jangan menyerah! Pelajari kembali aturan tenses dan coba terbang lagi.";
+
+        ctx.save();
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = hCol;
+        ctx.font = "bold 30px 'Segoe UI', Arial, sans-serif";
+        ctx.fillText(hTxt, SCREEN_WIDTH / 2, 132);
+
+        ctx.fillStyle = COLORS.lightGray;
+        ctx.font = "17px 'Segoe UI', Arial, sans-serif";
+        ctx.fillText(dTxt, SCREEN_WIDTH / 2, 174);
+
+        drawPanel(ctx, { x: 190, y: 205, w: 520, h: 205 }, COLORS.panelMid, "#475569", 2, 12);
+
+        const baseMax = this.activeWaves.length * 10;
+        const grade = getGradeInfo(this.score, baseMax);
+
+        ctx.textAlign = "left";
+        ctx.font = "bold 17px 'Segoe UI', Arial, sans-serif";
+        ctx.fillStyle = COLORS.white;
+        ctx.fillText(`Nama Pilot          :  ${this.playerName}`, 215, 235);
+        ctx.fillStyle = COLORS.gold;
+        ctx.fillText(`Skor Akhir           :  ${this.score} Poin (Target Utama: ${baseMax})`, 215, 277);
+        ctx.fillStyle = COLORS.cyan;
+        ctx.fillText(`Sisa Nyawa          :  ${Math.max(0, this.lives)} Hati`, 215, 319);
+        ctx.fillStyle = grade.color;
+        ctx.fillText(`Predikat Nilai      :  ${grade.text}`, 215, 361);
+        ctx.restore();
+
+        drawButton(
+          ctx,
+          this.replayBtn,
+          "Main Lagi",
+          "bold 19px 'Segoe UI', Arial, sans-serif",
+          this.pointerPos,
+          COLORS.indigo,
+          COLORS.indigoHover,
+          COLORS.cyan
+        );
+      }
+
+      loop() {
+        this.tick += 1;
+        this.syncInputVisibility();
+
+        this.stars.forEach((s) => s.update());
+        for (let i = this.particles.length - 1; i >= 0; i--) {
+          this.particles[i].update();
+          if (this.particles[i].life <= 0) this.particles.splice(i, 1);
+        }
+
+        if (this.state === "PLAYING") {
+          this.updateGameplay();
+        }
+
+        ctx.clearRect(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+
+        if (this.state === "MENU") {
+          this.drawMenu();
+        } else if (this.state === "PLAYING" || this.state === "FEEDBACK_CORRECT" || this.state === "FEEDBACK_WRONG") {
+          this.drawGameplay();
+        } else if (this.state === "END") {
+          this.drawEndScreen();
+        }
+
+        this.drawMuteButton();
+
+        requestAnimationFrame(() => this.loop());
+      }
+
+      run() {
+        this.syncInputVisibility();
+        requestAnimationFrame(() => this.loop());
+      }
+    }
+
+    const game = new TimeTravelShooterGame();
+    game.run();
+  </script>
+</body>
+</html>
